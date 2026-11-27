@@ -1,0 +1,6 @@
+{
+  // Type-checked against the core it is installed in: modules/files of hundredeyed/argus. The terminals module, which
+  // it needs, is installed beside it: its index.ts declares app.modules.terminals.
+  "extends": "../../tsconfig.json",
+  "include": [".", "../terminals/index.ts"]
+}
