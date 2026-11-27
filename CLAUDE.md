@@ -10,4 +10,4 @@ skill. A release is a tag `v<version>` matching `package.json`.
 
 ## Notes
 
-- `files` shows folders and their git changes on any machine herdr-core reaches (`files.list`, `files.status`, `files.diff`, `files.read`): it runs nothing itself, only `ls`, read-only `git` and `file.read` through the terminals module's `machine.exec` and `file.read` (with `on`). Its tests (`test/files.test.ts`) use the fake herdr-core, whose `machine.exec` runs the command here for real (an exec of `sleep` still never answers, for the terminals' cancel test).
+- `files` shows folders and their git changes on any machine herdr-core reaches (`files.list`, `files.status`, `files.diff`, `files.read`, `files.image`): it runs nothing itself, only `ls`, read-only `git`, `wc -c`, `cat` and `file.read` through the terminals module's `machine.exec` and `file.read` (with `on`). Its tests (`test/files.test.ts`) use the fake herdr-core, whose `machine.exec` runs the command here for real (an exec of `sleep` still never answers, for the terminals' cancel test).

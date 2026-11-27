@@ -1,20 +1,21 @@
 ## Purpose
 
 `files` shows a folder and what git sees changed in it, on this machine or on any machine herdr-core reaches: a
-folder's entries, a text file, the changed files with the lines added and removed, and one file's diff. A client uses
-it to show the files an agent works on, wherever the agent runs, without reaching that machine itself.
+folder's entries, a text file, a picture, the changed files with the lines added and removed, and one file's diff. A
+client uses it to show the files an agent works on, wherever the agent runs, without reaching that machine itself.
 
 ## Problem
 
 A client that shows an agent's working folder (a file tree, the changed files, a diff) would otherwise need its own
 way onto the agent's machine: ssh, a mount, a second daemon. herdr-core already runs commands and reads files on every
-machine it reaches; this module puts the few calls a file view needs behind four endpoints, so a remote folder is read
-exactly like a local one.
+machine it reaches; this module puts the few calls a file view needs behind five endpoints (`files.list`,
+`files.status`, `files.diff`, `files.read`, `files.image`), so a remote folder is read exactly like a local one.
 
 ## Concepts
 
 - **Machine.** `on` names a machine of herdr-core's `machine.list`; without it, the machine the Argus server runs on.
-  Everything this module does runs there, through the terminals module: `ls`, `git` and herdr-core's `file.read`.
+  Everything this module does runs there, through the terminals module: `ls`, read-only `git`, `wc -c` and `cat`
+  (through `machine.exec`), and herdr-core's `file.read`.
 - **Path.** Always absolute, on that machine. Answers give absolute paths too.
 - **Change.** A file git sees as different from `HEAD` under the folder asked about (its subtree only): `status` is
   `M` modified, `A` added, `D` deleted, `R` renamed (with `from`), `C` copied, `U` in conflict, `?` untracked;
@@ -53,23 +54,97 @@ curl -s -H "Authorization: Bearer $(argus token)" -H 'Content-Type: application/
 }
 ```
 
-One file's diff (`{"path":"/srv/app/src/auth.ts","on":"box"}` to `files.diff`) answers
-`{ "path", "diff": "diff --git a/src/auth.ts b/src/auth.ts\n...", "truncated": false }`; an untracked file comes as all
-added. `files.read` answers a text file's `text`, its `lines` and whether it was cut (`truncated`). `files.image`
-answers a picture file (png, jpeg, gif or webp, told by how its bytes begin, 8 MB at most): its `mimeType`, its
-`bytes` and its `data` in base64, for a client to show a picture an agent made or names in its answer; 415
-`FILES_NOT_AN_IMAGE` for a file that is no picture, 413 `FILES_TOO_LARGE` for a larger one.
+One file's diff against `HEAD` (an untracked file, or a file outside a repository, comes as all added):
+
+```sh
+curl -s -H "Authorization: Bearer $(argus token)" -H 'Content-Type: application/json' \
+  -d '{"path":"/srv/app/src/auth.ts","on":"box"}' http://127.0.0.1:7700/api/files/files.diff
+```
+
+```json
+{
+  "path": "/srv/app/src/auth.ts",
+  "diff": "diff --git a/src/auth.ts b/src/auth.ts\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n",
+  "truncated": false
+}
+```
+
+A text file. `text` holds its first 5 000 lines at most; `lines` is how many lines the file has in all (herdr-core's
+count), and `truncated` is true when that is more than 5 000:
+
+```sh
+curl -s -H "Authorization: Bearer $(argus token)" -H 'Content-Type: application/json' \
+  -d '{"path":"/home/me/app/package.json"}' http://127.0.0.1:7700/api/files/files.read
+```
+
+```json
+{ "path": "/home/me/app/package.json", "text": "{\n  \"name\": \"app\"\n}\n", "lines": 3, "truncated": false }
+```
+
+A picture file (png, jpeg, gif or webp, told by how its bytes begin, 8 000 000 bytes at most), for a client to show a
+picture an agent made or names in its answer: its `mimeType`, its size in `bytes` and its `data` in base64.
+
+```sh
+curl -s -H "Authorization: Bearer $(argus token)" -H 'Content-Type: application/json' \
+  -d '{"path":"/home/me/app/screenshot.png"}' http://127.0.0.1:7700/api/files/files.image
+```
+
+```json
+{
+  "path": "/home/me/app/screenshot.png",
+  "mimeType": "image/png",
+  "bytes": 70,
+  "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=="
+}
+```
+
+A file that is no picture is refused (a larger one gets 413 `FILES_TOO_LARGE` the same way):
+
+```json
+{
+  "statusCode": 415,
+  "code": "FILES_NOT_AN_IMAGE",
+  "error": "Unsupported Media Type",
+  "message": "/home/me/app/notes.png is not a picture"
+}
+```
+
+From another module: name `files` in its `package.json`,
+
+```json
+{ "argus": { "needs": { "modules": { "files": "^0.1.0" } } } }
+```
+
+then call it through `app.modules`:
+
+```ts
+const { files } = app.modules
+const listing = await files.list('/home/me/app') // { path, entries: [{ name: 'src', type: 'dir' }, ...] }
+const status = await files.status('/srv/app', 'box') // { path, root, branch, changes: [...] }
+```
 
 ## API for other modules
 
 ```ts
-const { files } = app.modules // with "files" in argus.needs.modules
-const listing = await files.list('/home/me/app') // { path, entries: [{ name, type: 'dir' | 'file' }] }
-const status = await files.status('/srv/app', 'box') // { path, root, branch, changes: [...] }
+list(path: string, on?: string): Promise<Listing> // Listing is { path: string; entries: { name: string; type: 'dir' | 'file' }[] }
 ```
 
-Both reject as the routes refuse: an error with `statusCode` and `code` (`FILES_NOT_FOUND`, `FILES_MACHINE_UNKNOWN`,
-`FILES_UNAVAILABLE`, ...).
+Lists the folder `path` on the machine `on` (this one without it), as `files.list` does: folders first, then files,
+each by name, dot files included, `.git` left out. It rejects with `FILES_NOT_FOUND` (404) when `ls` fails.
+
+```ts
+status(path: string, on?: string): Promise<Status> // Status is { path: string; root: string | null; branch: string | null; changes: Change[] }
+```
+
+What git sees changed under `path`, as `files.status` does; `Change` is `{ path, status, from?, added?, removed? }`
+with absolute paths. Outside a repository, or for a folder that is not there, it resolves with `root` and `branch`
+`null` and no changes; it does not reject for that.
+
+Both reject as the routes refuse: an `Error` with `statusCode` and `code`, `FILES_MACHINE_UNKNOWN` (404),
+`FILES_UNAVAILABLE` (503), `FILES_PROTOCOL` (502) or another of the codes under Failure modes. Neither checks `path`
+the way the routes do (absolute, at most 4 096 characters). Neither touches a store. The types `FilesApi`, `Listing`,
+`Status` and `Change` are exported from `index.ts`, and `FilesApi` is added to `ArgusModules`, so `app.modules.files`
+is typed.
 
 ## Events
 
@@ -86,25 +161,35 @@ None: nothing is kept, every answer is read from the machine when it is asked fo
 
 ## Failure modes
 
-- A folder that is not there, or cannot be listed: 404 `FILES_NOT_FOUND` with `ls`'s own words.
-- An unknown machine: 404 `FILES_MACHINE_UNKNOWN`; a missing file for `files.read`: 404 `FILES_NOT_FOUND`; a file
-  that is not text: 400 `FILES_NOT_TEXT`.
-- herdr-core not connected: 503 `FILES_UNAVAILABLE`; any other herdr-core error: 502 `FILES_<KIND>`.
-- Outside a repository `files.status` is not an error: `root` and `branch` are `null`, `changes` empty; `files.diff`
-  of a file outside one answers an empty diff.
-- Each command may run for 20 s on its machine; a diff is cut at 400 000 characters and a file at 5 000 lines
-  (`truncated`).
+- A body that does not fit the schema (a relative path, an unknown key): 400 `FST_ERR_VALIDATION`.
+- `files.list` of a folder that is not there, or cannot be listed: 404 `FILES_NOT_FOUND` with `ls`'s own words.
+- `files.status` is not an error outside a repository or for a folder that is not there: 200 with `root` and `branch`
+  `null` and `changes` empty.
+- `files.diff` never answers 404 for a path: a file or folder that is not there, or a file without changes, answers
+  an empty `diff`. Outside a repository it diffs the file against `/dev/null`, so the whole file comes as added.
+- `files.read`: a missing file 404 `FILES_NOT_FOUND`; a file that is not text 400 `FILES_NOT_TEXT`.
+- `files.image`: a file `wc -c` cannot measure (missing, a folder) 404 `FILES_NOT_FOUND`; more than 8 000 000 bytes
+  413 `FILES_TOO_LARGE`, refused before it is read; not a png, jpeg, gif or webp 415 `FILES_NOT_AN_IMAGE`; a `cat`
+  that fails, or whose output herdr-core marks truncated, 502 `FILES_PROTOCOL`.
+- An answer from herdr-core that is not the shape expected (no object from `machine.exec`, no `text` from
+  `file.read`): 502 `FILES_PROTOCOL`.
+- herdr-core's errors: an unknown machine 404 `FILES_MACHINE_UNKNOWN`; `not_found` 404 `FILES_NOT_FOUND`;
+  `invalid_params` 400 `FILES_INVALID_PARAMS`; `not_text` 400 `FILES_NOT_TEXT`; herdr-core not connected 503
+  `FILES_UNAVAILABLE`; any other kind (`io`, `spawn_failed`, `needs_update`, ...) 502 `FILES_<KIND>`.
+- Limits: each command may run for 20 s on its machine; a diff is cut at 400 000 characters and a file at 5 000 lines
+  (`truncated`). herdr-core's `file.read` also stops at 8 MB, which `truncated` does not report.
 - The terminals module disabled or failed: this module does not start (it needs it).
 
 ## Security
 
 It reads any folder and file the user who runs herdr-core can, on every machine herdr-core reaches, for any holder of
 the Argus token: the same reach as the terminals module it goes through (whose `machine.exec` and `file.read` could do
-it anyway). It writes nothing and runs only `ls` and read-only `git` commands, with the path as an argument, never
-through a shell.
+it anyway). It writes nothing. It runs only `ls`, read-only `git` commands, `wc -c` and `cat`, with the path as an
+argument, never through a shell, and reads text through herdr-core's `file.read`.
 
 ## Not for
 
 - Editing files: use the terminals module's `file.write` and `file.edit`, or ask the agent.
-- Large or binary files: a file is read as text, 5 000 lines at most.
+- Large or binary files: a file is read as text, 5 000 lines at most; only pictures (png, jpeg, gif, webp) up to
+  8 000 000 bytes come whole, through `files.image`. Other binary files are refused.
 - Watching a folder: there is no file watching; ask again.

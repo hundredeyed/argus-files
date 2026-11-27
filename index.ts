@@ -1,6 +1,7 @@
 // Files and their git changes, on this machine or any machine herdr-core reaches (`on`): a folder's entries, a file,
-// what git sees changed under a folder, and one change's diff. Nothing runs here: every listing, git command and read
-// goes through the terminals module (machine.exec, file.read), so a remote agent's folder looks like a local one.
+// a picture, what git sees changed under a folder, and one change's diff. Nothing runs here: every listing, git
+// command and read (ls, git, wc -c and cat through machine.exec; file.read) goes through the terminals module, so a
+// remote agent's folder looks like a local one.
 import { STATUS_CODES } from 'node:http'
 
 import { Type, type Static } from '@fastify/type-provider-typebox'
@@ -12,7 +13,7 @@ const MAX_DIFF = 400_000
 const MAX_LINES = 5000
 // The largest picture answered, in bytes.
 const MAX_IMAGE = 8_000_000
-// Seconds a git command or a listing may take on its machine.
+// Seconds each command (ls, git, wc, cat) may take on its machine.
 const EXEC_TIMEOUT = 20
 
 /** What this module gives other modules: the same as its routes. */
@@ -295,7 +296,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
     {
       schema: {
         description:
-          "What git sees changed under a folder (its working tree against HEAD): each changed file's absolute path, its status letter, and the lines added and removed. Outside a repository, root is null and there are no changes.",
+          "What git sees changed under a folder (its working tree against HEAD): each changed file's absolute path, its status letter, and the lines added and removed. Outside a repository, or for a folder that is not there, root and branch are null and there are no changes.",
         body: Type.Object(
           { path: Path, on: On },
           { additionalProperties: false, examples: [{ path: '/home/me/app' }] },
@@ -340,7 +341,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
     {
       schema: {
         description:
-          "One file's change as a unified diff against HEAD; an untracked file as all added. Empty when the file is unchanged. At most 400 000 characters (truncated says when it was cut).",
+          "One file's change as a unified diff against HEAD; an untracked file, or a file outside a repository, as all added. Empty when the file is unchanged or not there. At most 400 000 characters (truncated says when it was cut).",
         body: Type.Object(
           { path: Path, on: On },
           { additionalProperties: false, examples: [{ path: '/home/me/app/src/auth.ts' }] },
@@ -386,7 +387,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
     '/files.image',
     {
       schema: {
-        description: `A picture file (png, jpeg, gif or webp, told by its bytes, ${String(MAX_IMAGE / 1_000_000)} MB at most): its type and its bytes in base64. For a client to show a picture an agent made or names in its answer, wherever the agent's machine is.`,
+        description: `A picture file (png, jpeg, gif or webp, told by its bytes, ${String(MAX_IMAGE / 1_000_000)} MB at most): its type, its size and its bytes in base64. For a client to show a picture an agent made or names in its answer, wherever the agent's machine is.`,
         body: Type.Object(
           { path: Path, on: On },
           { additionalProperties: false, examples: [{ path: '/home/me/app/screenshot.png' }] },
@@ -449,7 +450,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
     '/files.read',
     {
       schema: {
-        description: `A text file's lines, the first ${String(MAX_LINES)} at most (truncated says when there are more), from herdr-core's file.read.`,
+        description: `A text file, from herdr-core's file.read: its first ${String(MAX_LINES)} lines at most, and lines, how many the whole file has (truncated when that is more).`,
         body: Type.Object(
           { path: Path, on: On },
           { additionalProperties: false, examples: [{ path: '/home/me/app/package.json' }] },

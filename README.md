@@ -1,7 +1,7 @@
 # argus-files
 
 The `files` module of [Argus](https://github.com/hundredeyed/argus), a tiny server for AI, built like vim. Version
-0.1.0; it works with Argus ^0.2.0 and needs [terminals](https://github.com/hundredeyed/argus-terminals).
+0.1.1; it works with Argus ^0.2.0 and needs [terminals](https://github.com/hundredeyed/argus-terminals).
 
 Files and their git changes, here or on any machine herdr-core reaches: a folder's entries, a file, what git sees changed, and a change's diff.
 
