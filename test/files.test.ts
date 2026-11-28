@@ -10,7 +10,7 @@ import { afterEach, test } from 'node:test'
 import type { FastifyInstance } from 'fastify'
 
 import { buildServer } from '../../../src/server.ts'
-import { TOKEN, auth, testConfig } from '../../../test/helpers.ts'
+import { auth, onlyModules, testConfig, TOKEN } from '../../../test/helpers.ts'
 import { fakeHc } from '../../terminals/test/fake-hc.ts'
 import type { FakeHc } from '../../terminals/test/fake-hc.ts'
 import { parseListing, parseNumstat, parseStatus } from '../index.ts'
@@ -33,12 +33,10 @@ async function start(): Promise<FastifyInstance> {
   const app = await buildServer({
     config: testConfig({
       modulesDir: path.join(import.meta.dirname, '..', '..'),
-      modules: {
-        hello: { enabled: false, settings: {} },
-        notes: { enabled: false, settings: {} },
-        terminals: { enabled: true, settings: { socket: fake.socket, reconnectMs: 100 } },
-        files: { enabled: true, settings: {} },
-      },
+      modules: onlyModules(path.join(import.meta.dirname, '..', '..'), {
+        terminals: { socket: fake.socket, reconnectMs: 100 },
+        files: {},
+      }),
     }),
     token: TOKEN,
   })
