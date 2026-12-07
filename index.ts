@@ -1,7 +1,9 @@
-// Files and their git changes, on this machine or any machine herdr-core reaches (`on`): a folder's entries, a file,
-// a picture, what git sees changed under a folder, and one change's diff. Nothing runs here: every listing, git
-// command and read (ls, git, wc -c and cat through machine.exec; file.read) goes through the terminals module, so a
-// remote agent's folder looks like a local one.
+// Files and their git changes, on this machine or any machine herdr-core reaches (`on`), or inside an hvm workspace
+// of that machine (`workspace`): a folder's entries, a file, a picture, what git sees changed under a folder, and one
+// change's diff. Nothing runs here: every listing, git command and read (ls, git, wc -c and cat through machine.exec;
+// file.read) goes through the terminals module, so a remote agent's folder looks like a local one. In a workspace the
+// command runs through `hvm exec <workspace> --`, and a read is head and awk there (herdr-core's file.read does not
+// reach a guest).
 import { STATUS_CODES } from 'node:http'
 
 import { Type, type Static } from '@fastify/type-provider-typebox'
@@ -18,8 +20,8 @@ const EXEC_TIMEOUT = 20
 
 /** What this module gives other modules: the same as its routes. */
 export interface FilesApi {
-  list(path: string, on?: string): Promise<Listing>
-  status(path: string, on?: string): Promise<Status>
+  list(path: string, on?: string, workspace?: string): Promise<Listing>
+  status(path: string, on?: string, workspace?: string): Promise<Status>
 }
 
 declare module 'argus' {
@@ -154,6 +156,13 @@ const Path = Type.String({
 const On = Type.Optional(
   Type.String({ minLength: 1, maxLength: 200, description: 'A machine of machine.list; this one without it.' }),
 )
+const Workspace = Type.Optional(
+  Type.String({
+    pattern: '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$',
+    description:
+      "A running hvm workspace of the machine: the path is then a path inside it (an agent's own, for an agent that runs there).",
+  }),
+)
 const Refusal = Type.Object({
   statusCode: Type.Integer(),
   code: Type.String(),
@@ -200,14 +209,24 @@ function refuse(reply: { code(status: number): unknown }, err: unknown): Static<
 const files: ArgusModule<FilesApi> = async (app) => {
   const { terminals } = app.modules
 
-  // A command on the machine; its exit code and what it wrote, as text.
-  const exec = async (argv: string[], on: string | undefined) => {
+  // A command on the machine, or in a workspace of it; herdr-core's answer, what it wrote still in base64.
+  const run = async (argv: string[], on: string | undefined, workspace: string | undefined) => {
     const answer = await terminals
-      .call('machine.exec', { argv, timeout: EXEC_TIMEOUT, ...(on !== undefined && { on }) })
+      .call('machine.exec', {
+        argv: workspace === undefined ? argv : ['hvm', 'exec', workspace, '--', ...argv],
+        timeout: EXEC_TIMEOUT,
+        ...(on !== undefined && { on }),
+      })
       .catch((err: unknown) => {
         throw failure(err)
       })
     if (!isObject(answer)) throw new FilesError(502, 'FILES_PROTOCOL', 'machine.exec gave no answer')
+    return answer
+  }
+
+  // The same, its exit code and what it wrote, as text.
+  const exec = async (argv: string[], on: string | undefined, workspace?: string) => {
+    const answer = await run(argv, on, workspace)
     return {
       code: typeof answer.code === 'number' ? answer.code : -1,
       stdout: text(answer.stdout),
@@ -216,14 +235,14 @@ const files: ArgusModule<FilesApi> = async (app) => {
     }
   }
 
-  const list = async (path: string, on?: string): Promise<Listing> => {
-    const ran = await exec(['ls', '-1Ap', '--', path], on)
+  const list = async (path: string, on?: string, workspace?: string): Promise<Listing> => {
+    const ran = await exec(['ls', '-1Ap', '--', path], on, workspace)
     if (ran.code !== 0) throw new FilesError(404, 'FILES_NOT_FOUND', ran.stderr.trim() || `cannot list ${path}`)
     return { path, entries: parseListing(ran.stdout) }
   }
 
-  const status = async (path: string, on?: string): Promise<Status> => {
-    const git = (...args: string[]) => exec(['git', '-C', path, '-c', 'core.quotepath=off', ...args], on)
+  const status = async (path: string, on?: string, workspace?: string): Promise<Status> => {
+    const git = (...args: string[]) => exec(['git', '-C', path, '-c', 'core.quotepath=off', ...args], on, workspace)
     const top = await git('rev-parse', '--show-toplevel')
     if (top.code !== 0) return { path, root: null, branch: null, changes: [] }
     const root = top.stdout.trim()
@@ -253,9 +272,9 @@ const files: ArgusModule<FilesApi> = async (app) => {
     {
       schema: {
         description:
-          "A folder's entries, folders first then files, each by name (dot files included, .git left out), on this machine or on one herdr-core reaches (on).",
+          "A folder's entries, folders first then files, each by name (dot files included, .git left out), on this machine, on one herdr-core reaches (on), or in an hvm workspace of it (workspace).",
         body: Type.Object(
-          { path: Path, on: On },
+          { path: Path, on: On, workspace: Workspace },
           { additionalProperties: false, examples: [{ path: '/home/me/app' }] },
         ),
         response: {
@@ -284,7 +303,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
     },
     async (request, reply) => {
       try {
-        return await list(request.body.path, request.body.on)
+        return await list(request.body.path, request.body.on, request.body.workspace)
       } catch (err) {
         return refuse(reply, err)
       }
@@ -298,7 +317,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
         description:
           "What git sees changed under a folder (its working tree against HEAD): each changed file's absolute path, its status letter, and the lines added and removed. Outside a repository, or for a folder that is not there, root and branch are null and there are no changes.",
         body: Type.Object(
-          { path: Path, on: On },
+          { path: Path, on: On, workspace: Workspace },
           { additionalProperties: false, examples: [{ path: '/home/me/app' }] },
         ),
         response: {
@@ -329,7 +348,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
     },
     async (request, reply) => {
       try {
-        return await status(request.body.path, request.body.on)
+        return await status(request.body.path, request.body.on, request.body.workspace)
       } catch (err) {
         return refuse(reply, err)
       }
@@ -343,7 +362,7 @@ const files: ArgusModule<FilesApi> = async (app) => {
         description:
           "One file's change as a unified diff against HEAD; an untracked file, or a file outside a repository, as all added. Empty when the file is unchanged or not there. At most 400 000 characters (truncated says when it was cut).",
         body: Type.Object(
-          { path: Path, on: On },
+          { path: Path, on: On, workspace: Workspace },
           { additionalProperties: false, examples: [{ path: '/home/me/app/src/auth.ts' }] },
         ),
         response: {
@@ -364,11 +383,11 @@ const files: ArgusModule<FilesApi> = async (app) => {
       },
     },
     async (request, reply) => {
-      const { path, on } = request.body
+      const { path, on, workspace } = request.body
       const folder = path.slice(0, path.lastIndexOf('/')) || '/'
       try {
         const git = (...args: string[]) =>
-          exec(['git', '-C', folder, '-c', 'core.quotepath=off', '--no-pager', ...args], on)
+          exec(['git', '-C', folder, '-c', 'core.quotepath=off', '--no-pager', ...args], on, workspace)
         let ran = await git('diff', 'HEAD', '--no-color', '--', path)
         // Untracked: the whole file as added (git diff --no-index exits 1 when the files differ).
         if (ran.stdout === '') {
@@ -387,9 +406,9 @@ const files: ArgusModule<FilesApi> = async (app) => {
     '/files.image',
     {
       schema: {
-        description: `A picture file (png, jpeg, gif or webp, told by its bytes, ${String(MAX_IMAGE / 1_000_000)} MB at most): its type, its size and its bytes in base64. For a client to show a picture an agent made or names in its answer, wherever the agent's machine is.`,
+        description: `A picture file (png, jpeg, gif or webp, told by its bytes, ${String(MAX_IMAGE / 1_000_000)} MB at most): its type, its size and its bytes in base64. For a client to show a picture an agent made or names in its answer, wherever the agent's machine is (with workspace, inside the agent's hvm workspace).`,
         body: Type.Object(
-          { path: Path, on: On },
+          { path: Path, on: On, workspace: Workspace },
           { additionalProperties: false, examples: [{ path: '/home/me/app/screenshot.png' }] },
         ),
         response: {
@@ -416,10 +435,10 @@ const files: ArgusModule<FilesApi> = async (app) => {
       },
     },
     async (request, reply) => {
-      const { path, on } = request.body
+      const { path, on, workspace } = request.body
       try {
         // Its size first, so a large file is refused without being read.
-        const sized = await exec(['wc', '-c', '--', path], on)
+        const sized = await exec(['wc', '-c', '--', path], on, workspace)
         const size = Number.parseInt(sized.stdout.trim(), 10)
         if (sized.code !== 0 || Number.isNaN(size))
           throw new FilesError(404, 'FILES_NOT_FOUND', sized.stderr.trim() || `cannot read ${path}`)
@@ -429,12 +448,8 @@ const files: ArgusModule<FilesApi> = async (app) => {
             'FILES_TOO_LARGE',
             `${path} is ${String(size)} bytes, more than ${String(MAX_IMAGE)}`,
           )
-        const answer = await terminals
-          .call('machine.exec', { argv: ['cat', '--', path], timeout: EXEC_TIMEOUT, ...(on !== undefined && { on }) })
-          .catch((err: unknown) => {
-            throw failure(err)
-          })
-        if (!isObject(answer) || typeof answer.stdout !== 'string' || answer.code !== 0 || answer.truncated === true)
+        const answer = await run(['cat', '--', path], on, workspace)
+        if (typeof answer.stdout !== 'string' || answer.code !== 0 || answer.truncated === true)
           throw new FilesError(502, 'FILES_PROTOCOL', `cannot read ${path}`)
         const bytes = Buffer.from(answer.stdout, 'base64')
         const mimeType = imageType(bytes)
@@ -450,9 +465,9 @@ const files: ArgusModule<FilesApi> = async (app) => {
     '/files.read',
     {
       schema: {
-        description: `A text file, from herdr-core's file.read: its first ${String(MAX_LINES)} lines at most, and lines, how many the whole file has (truncated when that is more).`,
+        description: `A text file, from herdr-core's file.read (in a workspace, head and awk there): its first ${String(MAX_LINES)} lines at most, and lines, how many the whole file has (truncated when that is more).`,
         body: Type.Object(
-          { path: Path, on: On },
+          { path: Path, on: On, workspace: Workspace },
           { additionalProperties: false, examples: [{ path: '/home/me/app/package.json' }] },
         ),
         response: {
@@ -474,8 +489,18 @@ const files: ArgusModule<FilesApi> = async (app) => {
       },
     },
     async (request, reply) => {
-      const { path, on } = request.body
+      const { path, on, workspace } = request.body
       try {
+        if (workspace !== undefined) {
+          // In a guest: its first lines, and how many lines the whole file has (awk counts a last line without a newline).
+          const counted = await exec(['awk', 'END { print NR }', path], on, workspace)
+          const lines = Number.parseInt(counted.stdout.trim(), 10)
+          if (counted.code !== 0 || Number.isNaN(lines))
+            throw new FilesError(404, 'FILES_NOT_FOUND', counted.stderr.trim() || `cannot read ${path}`)
+          const head = await exec(['head', '-n', String(MAX_LINES), '--', path], on, workspace)
+          if (head.code !== 0) throw new FilesError(404, 'FILES_NOT_FOUND', head.stderr.trim() || `cannot read ${path}`)
+          return { path, text: head.stdout, lines, truncated: lines > MAX_LINES }
+        }
         const answer = await terminals
           .call('file.read', { path, limit: MAX_LINES, ...(on !== undefined && { on }) })
           .catch((err: unknown) => {

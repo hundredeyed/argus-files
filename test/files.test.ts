@@ -182,3 +182,64 @@ test('a picture file comes with its type, told by its bytes; what is no picture,
   assert.equal(missing.statusCode, 404)
   assert.equal(missing.json().code, 'FILES_NOT_FOUND')
 })
+
+test('in an hvm workspace: each command goes through hvm exec, a read and a picture too', async () => {
+  const app = await start()
+  fs.mkdirSync(TMP, { recursive: true })
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'workspace-')))
+  // hvm as the module calls it: exec NAME -- CMD..., the command run here; a workspace other than box is not there.
+  const bin = path.join(root, 'bin')
+  const calls = path.join(root, 'hvm.log')
+  fs.mkdirSync(bin)
+  fs.writeFileSync(
+    path.join(bin, 'hvm'),
+    `#!/bin/sh\nprintf '%s\\n' "$1 $2 $3 $4" >>"${calls}"\n[ "$1 $3" = "exec --" ] || exit 2\n[ "$2" = box ] || { echo 'hvm: workspace not found' >&2; exit 1; }\nshift 3\nexec "$@"\n`,
+    { mode: 0o755 },
+  )
+  const guest = path.join(root, 'guest')
+  fs.mkdirSync(guest)
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=='
+  fs.writeFileSync(path.join(guest, 'shot.png'), Buffer.from(png, 'base64'))
+  fs.writeFileSync(path.join(guest, 'notes.md'), 'one\ntwo\nthree')
+  const before = process.env.PATH
+  process.env.PATH = `${bin}${path.delimiter}${before ?? ''}`
+  try {
+    const listed = await post(app, 'files.list', { path: guest, workspace: 'box' })
+    assert.equal(listed.statusCode, 200)
+    assert.deepEqual(listed.json().entries, [
+      { name: 'notes.md', type: 'file' },
+      { name: 'shot.png', type: 'file' },
+    ])
+    const picture = await post(app, 'files.image', { path: path.join(guest, 'shot.png'), workspace: 'box' })
+    assert.equal(picture.statusCode, 200)
+    assert.equal(picture.json().data, png)
+    const read = await post(app, 'files.read', { path: path.join(guest, 'notes.md'), workspace: 'box' })
+    assert.deepEqual(read.json(), {
+      path: path.join(guest, 'notes.md'),
+      text: 'one\ntwo\nthree',
+      lines: 3,
+      truncated: false,
+    })
+    const status = await post(app, 'files.status', { path: guest, workspace: 'box' })
+    assert.equal(status.statusCode, 200)
+    assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split('\n'), [
+      'exec box -- ls',
+      'exec box -- wc',
+      'exec box -- cat',
+      'exec box -- awk',
+      'exec box -- head',
+      // The guest folder is inside this repository: the top folder, then the branch, the status and the counts.
+      ...Array.from({ length: 4 }, () => 'exec box -- git'),
+    ])
+
+    // A workspace that is not there: hvm's own words; a name hvm could not have is refused before anything runs.
+    const gone = await post(app, 'files.image', { path: path.join(guest, 'shot.png'), workspace: 'gone' })
+    assert.equal(gone.statusCode, 404)
+    assert.match(gone.json().message, /hvm: workspace not found/)
+    const bad = await post(app, 'files.list', { path: guest, workspace: 'Box; rm' })
+    assert.equal(bad.statusCode, 400)
+  } finally {
+    process.env.PATH = before
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

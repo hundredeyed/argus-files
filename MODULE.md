@@ -16,7 +16,11 @@ machine it reaches; this module puts the few calls a file view needs behind five
 - **Machine.** `on` names a machine of herdr-core's `machine.list`; without it, the machine the Argus server runs on.
   Everything this module does runs there, through the terminals module: `ls`, read-only `git`, `wc -c` and `cat`
   (through `machine.exec`), and herdr-core's `file.read`.
-- **Path.** Always absolute, on that machine. Answers give absolute paths too.
+- **Workspace.** `workspace` names a running hvm workspace of that machine, where an agent of the terminals module may
+  run (`workspace` of its `agent.list` entry). Every command then runs inside it, through `hvm exec <workspace> --` on
+  the machine, and a text file is read with `head` and `awk` there, since herdr-core's `file.read` does not reach a
+  guest. Without it, the machine's own files.
+- **Path.** Always absolute, on that machine (in that workspace). Answers give absolute paths too.
 - **Change.** A file git sees as different from `HEAD` under the folder asked about (its subtree only): `status` is
   `M` modified, `A` added, `D` deleted, `R` renamed (with `from`), `C` copied, `U` in conflict, `?` untracked;
   `added` and `removed` are lines, left out for binary and untracked files. `root` is the repository's top folder,
@@ -98,6 +102,13 @@ curl -s -H "Authorization: Bearer $(argus token)" -H 'Content-Type: application/
 }
 ```
 
+A picture an agent in an hvm workspace made, read inside that workspace (the same answer):
+
+```sh
+curl -s -H "Authorization: Bearer $(argus token)" -H 'Content-Type: application/json' \
+  -d '{"path":"/tmp/shots/1.png","workspace":"claude-447b660f"}' http://127.0.0.1:7700/api/files/files.image
+```
+
 A file that is no picture is refused (a larger one gets 413 `FILES_TOO_LARGE` the same way):
 
 ```json
@@ -126,14 +137,14 @@ const status = await files.status('/srv/app', 'box') // { path, root, branch, ch
 ## API for other modules
 
 ```ts
-list(path: string, on?: string): Promise<Listing> // Listing is { path: string; entries: { name: string; type: 'dir' | 'file' }[] }
+list(path: string, on?: string, workspace?: string): Promise<Listing> // Listing is { path: string; entries: { name: string; type: 'dir' | 'file' }[] }
 ```
 
-Lists the folder `path` on the machine `on` (this one without it), as `files.list` does: folders first, then files,
+Lists the folder `path` on the machine `on` (this one without it), inside the hvm workspace `workspace` when given, as `files.list` does: folders first, then files,
 each by name, dot files included, `.git` left out. It rejects with `FILES_NOT_FOUND` (404) when `ls` fails.
 
 ```ts
-status(path: string, on?: string): Promise<Status> // Status is { path: string; root: string | null; branch: string | null; changes: Change[] }
+status(path: string, on?: string, workspace?: string): Promise<Status> // Status is { path: string; root: string | null; branch: string | null; changes: Change[] }
 ```
 
 What git sees changed under `path`, as `files.status` does; `Change` is `{ path, status, from?, added?, removed? }`
@@ -173,6 +184,8 @@ None: nothing is kept, every answer is read from the machine when it is asked fo
   that fails, or whose output herdr-core marks truncated, 502 `FILES_PROTOCOL`.
 - An answer from herdr-core that is not the shape expected (no object from `machine.exec`, no `text` from
   `file.read`): 502 `FILES_PROTOCOL`.
+- A workspace that is not there or not running: hvm fails and its words are the message, 404 `FILES_NOT_FOUND`
+  (`files.status` answers it as a folder outside a repository). A `workspace` that is no hvm name: 400.
 - herdr-core's errors: an unknown machine 404 `FILES_MACHINE_UNKNOWN`; `not_found` 404 `FILES_NOT_FOUND`;
   `invalid_params` 400 `FILES_INVALID_PARAMS`; `not_text` 400 `FILES_NOT_TEXT`; herdr-core not connected 503
   `FILES_UNAVAILABLE`; any other kind (`io`, `spawn_failed`, `needs_update`, ...) 502 `FILES_<KIND>`.
@@ -185,7 +198,8 @@ None: nothing is kept, every answer is read from the machine when it is asked fo
 It reads any folder and file the user who runs herdr-core can, on every machine herdr-core reaches, for any holder of
 the Argus token: the same reach as the terminals module it goes through (whose `machine.exec` and `file.read` could do
 it anyway). It writes nothing. It runs only `ls`, read-only `git` commands, `wc -c` and `cat`, with the path as an
-argument, never through a shell, and reads text through herdr-core's `file.read`.
+argument, never through a shell, and reads text through herdr-core's `file.read`; in a workspace, the same commands
+and `head` and `awk` through `hvm exec`, whose name is checked against hvm's pattern before anything runs.
 
 ## Not for
 
